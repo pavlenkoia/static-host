@@ -1,5 +1,7 @@
 # Log
 
+- 2026-12-01T18:52:35Z — update: notes/product-and-publication.md
+
 - 2026-11-26T11:18:46Z — update: notes/domains-and-security.md
 
 - 2026-11-26T11:17:09Z — update: notes/domains-and-security.md

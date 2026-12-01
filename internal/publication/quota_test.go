@@ -47,7 +47,7 @@ func TestReplacementQuotaAndStorageFull(t *testing.T) {
 	defer s.Close()
 	identity := Identity{OwnerID: 1, KeyID: "key"}
 	s.spaceCheck = func(int64) bool { return false }
-	_, err = s.Publish(context.Background(), identity, "site", next, 1, "request")
+	_, err = s.Publish(context.Background(), identity, "site", next, 1, "request", "")
 	var e *Error
 	if !errors.As(err, &e) || e.Code != "storage_full" {
 		t.Fatalf("storage guard: %v", err)
@@ -60,7 +60,7 @@ func TestReplacementQuotaAndStorageFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.spaceCheck = func(int64) bool { return true }
-	_, err = s.Publish(context.Background(), identity, "site", next, 1, "request")
+	_, err = s.Publish(context.Background(), identity, "site", next, 1, "request", "")
 	if !errors.As(err, &e) || e.Code != "quota_exceeded" {
 		t.Fatalf("quota guard: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestReplacementQuotaAndStorageFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.spaceCheck = func(int64) bool { return true }
-	site, err := s.Publish(context.Background(), identity, "site", next, 1, "request")
+	site, err := s.Publish(context.Background(), identity, "site", next, 1, "request", "")
 	if err != nil || site.Generation != 2 {
 		t.Fatalf("replacement quota: %+v %v", site, err)
 	}

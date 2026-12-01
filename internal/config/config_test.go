@@ -121,3 +121,35 @@ func TestInvalidDomainSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestFormsReceiverSettings(t *testing.T) {
+	const urlKey = "STATIC_HOST_FORMS_RECEIVER_URL"
+	const tokenKey = "STATIC_HOST_FORMS_RECEIVER_TOKEN"
+	const valid = "https://receiver.example.net:443/private/register"
+	for _, tc := range []struct{ url, token, errorKey string }{
+		{},
+		{valid, "separate-token", ""},
+		{"https://[::1]:443/register", "separate-token", ""},
+		{valid, "", tokenKey},
+		{"", "separate-token", urlKey},
+		{"http://receiver.example.net/private/register", "separate-token", urlKey},
+		{"https://-receiver.example.net/private/register", "separate-token", urlKey},
+		{"https://receiver.example.net:65536/private/register", "separate-token", urlKey},
+		{"https://user@receiver.example.net/private/register", "separate-token", urlKey},
+		{valid + "#", "separate-token", urlKey},
+		{valid, "separate token", tokenKey},
+	} {
+		c, err := Parse(nil, func(key string) (string, bool) {
+			v, ok := map[string]string{"STATIC_HOST_ADMIN_PASSWORD": "valid-admin-password", urlKey: tc.url, tokenKey: tc.token}[key]
+			return v, ok
+		})
+		if tc.errorKey == "" {
+			if err != nil || c.FormsReceiverURL != tc.url || c.FormsReceiverToken != tc.token {
+				t.Fatalf("receiver settings not accepted: %v", err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), tc.errorKey) ||
+			tc.url != "" && strings.Contains(err.Error(), tc.url) || tc.token != "" && strings.Contains(err.Error(), tc.token) {
+			t.Errorf("expected redacted error for %s, got %v", tc.errorKey, err)
+		}
+	}
+}

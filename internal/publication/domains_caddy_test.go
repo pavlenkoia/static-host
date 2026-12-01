@@ -436,7 +436,7 @@ func domainsCaddyPublish(t *testing.T, ctx context.Context, s *Service, identity
 	if response.Code != http.StatusCreated && response.Code != http.StatusOK {
 		t.Fatalf("upload archive: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if _, err = s.Publish(ctx, identity, siteID, grant.UploadID, 0, "caddy-integration-publish"); err != nil {
+	if _, err = s.Publish(ctx, identity, siteID, grant.UploadID, 0, "caddy-integration-publish", ""); err != nil {
 		t.Fatal(err)
 	}
 }

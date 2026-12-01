@@ -20,10 +20,11 @@ type uploadInput struct {
 	ExpectedGeneration *int64 `json:"expected_generation"`
 }
 type publishInput struct {
-	SiteID             string `json:"site_id"`
-	UploadID           string `json:"upload_id"`
-	ExpectedGeneration *int64 `json:"expected_generation"`
-	IdempotencyKey     string `json:"idempotency_key"`
+	SiteID              string `json:"site_id"`
+	UploadID            string `json:"upload_id"`
+	ExpectedGeneration  *int64 `json:"expected_generation"`
+	IdempotencyKey      string `json:"idempotency_key"`
+	FormsRecipientEmail string `json:"formsRecipientEmail,omitempty"`
 }
 
 func toolIdentity(ctx context.Context) publication.Identity {
@@ -76,11 +77,11 @@ func registerPublicationTools(server *mcp.Server, s *publication.Service) {
 		}
 		return nil, grant, nil
 	})
-	mcp.AddTool(server, &mcp.Tool{Name: "sites_publish", Description: "Publish a ready upload as a complete replacement of the previous snapshot. Supply the expected generation and a unique idempotency key."}, func(ctx context.Context, _ *mcp.CallToolRequest, in publishInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(server, &mcp.Tool{Name: "sites_publish", Description: "Publish a ready upload as a complete replacement of the previous snapshot. Supply the expected generation and a unique idempotency key. formsRecipientEmail is required only for archives with site forms."}, func(ctx context.Context, _ *mcp.CallToolRequest, in publishInput) (*mcp.CallToolResult, any, error) {
 		if in.ExpectedGeneration == nil {
 			return toolError(&publication.Error{Code: "invalid_request"})
 		}
-		site, err := s.Publish(ctx, toolIdentity(ctx), in.SiteID, in.UploadID, *in.ExpectedGeneration, in.IdempotencyKey)
+		site, err := s.Publish(ctx, toolIdentity(ctx), in.SiteID, in.UploadID, *in.ExpectedGeneration, in.IdempotencyKey, in.FormsRecipientEmail)
 		if err != nil {
 			return toolError(err)
 		}

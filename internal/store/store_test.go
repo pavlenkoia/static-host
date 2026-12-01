@@ -27,7 +27,7 @@ func TestOpenAndReopen(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("database permissions: %v %v", info, err)
 	}
-	if _, err := db.Exec(`PRAGMA user_version=7`); err != nil {
+	if _, err := db.Exec(`PRAGMA user_version=8`); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -64,7 +64,7 @@ PRAGMA user_version=1;`)
 	}
 	defer db.Close()
 	var version, count int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 7 {
 		t.Fatal(version, err)
 	}
 	if err = db.QueryRow("SELECT count(*) FROM agent_keys WHERE token_ciphertext IS NULL AND ((id='active' AND token_hash=x'02' AND expires_at=20 AND revoked_at IS NULL) OR (id='revoked' AND token_hash=x'03' AND expires_at=30 AND revoked_at=5))").Scan(&count); err != nil || count != 2 {
@@ -84,7 +84,7 @@ PRAGMA user_version=1;`)
 	}
 }
 
-func TestMigrationV5PreservesDataAndReopensV6(t *testing.T) {
+func TestMigrationV5PreservesDataAndReopens(t *testing.T) {
 	dir := t.TempDir()
 	db, err := sql.Open("sqlite", filepath.Join(dir, "static-host.db"))
 	if err != nil {
@@ -93,8 +93,10 @@ func TestMigrationV5PreservesDataAndReopensV6(t *testing.T) {
 	_, err = db.Exec(`CREATE TABLE users(id INTEGER PRIMARY KEY CHECK(id=1), login TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL);
 CREATE TABLE sites(id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users(id), name TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0, current_dir TEXT, size_bytes INTEGER NOT NULL DEFAULT 0, file_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, slug TEXT);
 CREATE UNIQUE INDEX sites_slug ON sites(slug);
+CREATE TABLE publish_requests(owner_id INTEGER NOT NULL REFERENCES users(id), idempotency_key TEXT NOT NULL, site_id TEXT NOT NULL REFERENCES sites(id), upload_id TEXT NOT NULL, expected_generation INTEGER NOT NULL, result_json TEXT NOT NULL, PRIMARY KEY(owner_id,idempotency_key));
 INSERT INTO users VALUES(1,'admin','hash');
 INSERT INTO sites(id,owner_id,name,created_at,updated_at) VALUES('site',1,'kept',10,20);
+INSERT INTO publish_requests VALUES(1,'legacy','site','upload',0,'{}');
 PRAGMA user_version=5;`)
 	if err != nil {
 		t.Fatal(err)
@@ -107,11 +109,15 @@ PRAGMA user_version=5;`)
 		t.Fatal(err)
 	}
 	var version, count int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 7 {
 		t.Fatalf("schema version %d: %v", version, err)
 	}
 	if err = db.QueryRow("SELECT count(*) FROM sites WHERE id='site' AND name='kept' AND created_at=10").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("v5 site not preserved: count %d: %v", count, err)
+	}
+	var digest, result string
+	if err = db.QueryRow("SELECT forms_recipient_digest,result_json FROM publish_requests WHERE idempotency_key='legacy'").Scan(&digest, &result); err != nil || digest != "" || result != "{}" {
+		t.Fatalf("legacy replay not preserved: digest %q, result %q: %v", digest, result, err)
 	}
 	if err = db.QueryRow("SELECT count(*) FROM domains").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("new domains table count %d: %v", count, err)
@@ -121,10 +127,10 @@ PRAGMA user_version=5;`)
 	}
 	db, err = Open(dir)
 	if err != nil {
-		t.Fatalf("reopening v6 database: %v", err)
+		t.Fatalf("reopening migrated database: %v", err)
 	}
 	defer db.Close()
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 7 {
 		t.Fatalf("reopened schema version %d: %v", version, err)
 	}
 }
@@ -227,7 +233,7 @@ PRAGMA user_version=3;`)
 	}
 	defer db.Close()
 	var version, count int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 7 {
 		t.Fatal(version, err)
 	}
 	if err = db.QueryRow("SELECT count(*) FROM agent_keys WHERE id='key' AND token_hash=x'0102' AND token_ciphertext=x'0304'").Scan(&count); err != nil || count != 1 {

@@ -113,7 +113,7 @@ func TestUploadGrantAndPut(t *testing.T) {
 	if w := request(); w.Code != 409 {
 		t.Fatalf("replay: %d", w.Code)
 	}
-	published, err := s.Publish(context.Background(), identity, site.ID, grant.UploadID, 0, "request-1")
+	published, err := s.Publish(context.Background(), identity, site.ID, grant.UploadID, 0, "request-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestUploadGrantAndPut(t *testing.T) {
 	if err != nil || current.Upload != nil {
 		t.Fatalf("completed upload still shown: %+v %v", current, err)
 	}
-	_, err = s.Publish(context.Background(), identity, site.ID, grant.UploadID, 1, "request-1")
+	_, err = s.Publish(context.Background(), identity, site.ID, grant.UploadID, 1, "request-1", "")
 	var conflict *Error
 	if !errors.As(err, &conflict) || conflict.Code != "idempotency_conflict" {
 		t.Fatalf("idempotency conflict: %v", err)
@@ -164,7 +164,7 @@ func TestUploadGrantAndPut(t *testing.T) {
 	if w.Code != 200 || w.Body.String() != "nested" {
 		t.Fatalf("directory index: %d %q", w.Code, w.Body.String())
 	}
-	replay, err := s.Publish(context.Background(), identity, site.ID, grant.UploadID, 0, "request-1")
+	replay, err := s.Publish(context.Background(), identity, site.ID, grant.UploadID, 0, "request-1", "")
 	if err != nil || replay != published {
 		t.Fatalf("replay: %+v %v", replay, err)
 	}
@@ -187,7 +187,7 @@ func TestUploadGrantAndPut(t *testing.T) {
 	if w = request(); w.Code != 200 {
 		t.Fatalf("replacement PUT: %d %s", w.Code, w.Body.String())
 	}
-	updated, err := s.Publish(context.Background(), identity, site.ID, grant.UploadID, 1, "request-2")
+	updated, err := s.Publish(context.Background(), identity, site.ID, grant.UploadID, 1, "request-2", "")
 	if err != nil || updated.Generation != 2 {
 		t.Fatalf("replacement: %+v %v", updated, err)
 	}
@@ -213,7 +213,7 @@ func TestUploadGrantAndPut(t *testing.T) {
 	if _, err = db.Exec("UPDATE uploads SET state='expired' WHERE id=?", grant.UploadID); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.Publish(context.Background(), identity, site.ID, grant.UploadID, 2, "request-3")
+	_, err = s.Publish(context.Background(), identity, site.ID, grant.UploadID, 2, "request-3", "")
 	var pubErr *Error
 	if !errors.As(err, &pubErr) || pubErr.Code != "upload_expired" {
 		t.Fatalf("expired upload: %v", err)

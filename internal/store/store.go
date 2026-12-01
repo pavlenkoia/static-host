@@ -53,7 +53,7 @@ func initialize(db *sql.DB) error {
 	if err = tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 6 {
+	if version > 7 {
 		return fmt.Errorf("unsupported database schema version %d", version)
 	}
 	if version == 0 {
@@ -132,6 +132,13 @@ CREATE UNIQUE INDEX domains_site_hostname ON domains(site_id,hostname);
 CREATE UNIQUE INDEX domains_claimed_hostname ON domains(hostname) WHERE claimed_at IS NOT NULL;
 CREATE INDEX domains_next_check_at ON domains(next_check_at);
 PRAGMA user_version=6;`)
+		if err != nil {
+			return err
+		}
+	}
+	if version <= 6 {
+		_, err = tx.Exec(`ALTER TABLE publish_requests ADD COLUMN forms_recipient_digest TEXT NOT NULL DEFAULT '';
+PRAGMA user_version=7;`)
 		if err != nil {
 			return err
 		}

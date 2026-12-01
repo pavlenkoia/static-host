@@ -2,15 +2,19 @@ package publication
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"log"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 const ownerQuota int64 = 5 << 30
@@ -77,70 +81,143 @@ func validIdempotency(key string) bool {
 	}
 	return true
 }
-func (s *Service) Publish(ctx context.Context, identity Identity, siteID, uploadID string, expectedGeneration int64, idempotencyKey string) (Site, error) {
-	if !validIdempotency(idempotencyKey) || !validStorageID(uploadID) || expectedGeneration < 0 {
-		return Site{}, failure("invalid_request")
+
+type publishCheck struct {
+	site                    Site
+	format                  string
+	size, files, otherBytes int64
+	replay                  bool
+}
+
+func formsRecipientDigest(uploadID, email string) (string, error) {
+	if email == "" {
+		return "", nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	lock := s.siteLock(siteID)
-	lock.Lock()
-	defer lock.Unlock()
+	if len(email) > 254 || strings.IndexFunc(email, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) >= 0 {
+		return "", failure("invalid_forms_recipient_email")
+	}
+	address, err := mail.ParseAddress(email)
+	at := strings.LastIndexByte(email, '@')
+	if err != nil || address.Address != email || address.Name != "" || at <= 0 || at == len(email)-1 {
+		return "", failure("invalid_forms_recipient_email")
+	}
+	hash := sha256.Sum256([]byte(uploadID + "\x00" + email))
+	return hex.EncodeToString(hash[:]), nil
+}
+
+// checkPublish requires s.mu. A replay returns the recorded snapshot, never staging.
+func (s *Service) checkPublish(ctx context.Context, identity Identity, siteID, uploadID string, expectedGeneration int64, idempotencyKey, digest string) (publishCheck, error) {
 	if !s.keyValid(ctx, identity) {
-		return Site{}, failure("invalid_request")
+		return publishCheck{}, failure("invalid_request")
 	}
 	site, err := s.Get(ctx, identity.OwnerID, siteID)
 	if err != nil {
-		return Site{}, err
+		return publishCheck{}, err
 	}
-	var existingSite, existingUpload, resultJSON string
+	var existingSite, existingUpload, resultJSON, existingDigest string
 	var existingGeneration int64
-	err = s.db.QueryRowContext(ctx, "SELECT site_id,upload_id,expected_generation,result_json FROM publish_requests WHERE owner_id=? AND idempotency_key=?", identity.OwnerID, idempotencyKey).Scan(&existingSite, &existingUpload, &existingGeneration, &resultJSON)
+	err = s.db.QueryRowContext(ctx, `SELECT site_id,upload_id,expected_generation,result_json,forms_recipient_digest
+		FROM publish_requests WHERE owner_id=? AND idempotency_key=?`, identity.OwnerID, idempotencyKey).
+		Scan(&existingSite, &existingUpload, &existingGeneration, &resultJSON, &existingDigest)
 	if err == nil {
-		if existingSite != siteID || existingUpload != uploadID || existingGeneration != expectedGeneration {
-			return Site{}, failure("idempotency_conflict")
+		if existingSite != siteID || existingUpload != uploadID || existingGeneration != expectedGeneration || existingDigest != digest {
+			return publishCheck{}, failure("idempotency_conflict")
 		}
 		var previous Site
 		if err = json.Unmarshal([]byte(resultJSON), &previous); err != nil {
-			return Site{}, err
+			return publishCheck{}, err
 		}
-		return previous, nil
+		return publishCheck{site: previous, replay: true}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return Site{}, err
+		return publishCheck{}, err
 	}
-	var state, key, uploadedSite, dir string
+	var state, key, uploadedSite, dir, format string
 	var owner, expires, gen, size, files int64
-	err = s.db.QueryRowContext(ctx, "SELECT site_id,owner_id,key_id,state,expires_at,expected_generation,COALESCE(dir,''),size_bytes,file_count FROM uploads WHERE id=?", uploadID).Scan(&uploadedSite, &owner, &key, &state, &expires, &gen, &dir, &size, &files)
+	err = s.db.QueryRowContext(ctx, `SELECT site_id,owner_id,key_id,state,expires_at,expected_generation,
+		COALESCE(dir,''),size_bytes,file_count,format FROM uploads WHERE id=?`, uploadID).
+		Scan(&uploadedSite, &owner, &key, &state, &expires, &gen, &dir, &size, &files, &format)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Site{}, failure("upload_not_ready")
+		return publishCheck{}, failure("upload_not_ready")
 	}
 	if err != nil {
-		return Site{}, err
+		return publishCheck{}, err
 	}
 	if owner != identity.OwnerID || key != identity.KeyID || uploadedSite != siteID {
-		return Site{}, failure("upload_not_ready")
+		return publishCheck{}, failure("upload_not_ready")
 	}
 	if state == "expired" || expires <= s.now().Unix() {
-		return Site{}, failure("upload_expired")
+		return publishCheck{}, failure("upload_expired")
 	}
 	if state != "ready" || dir != uploadID {
-		return Site{}, failure("upload_not_ready")
+		return publishCheck{}, failure("upload_not_ready")
 	}
 	if gen != expectedGeneration || site.Generation != expectedGeneration {
-		return Site{}, failure("generation_conflict")
+		return publishCheck{}, failure("generation_conflict")
 	}
 	var total int64
 	if err = s.db.QueryRowContext(ctx, "SELECT COALESCE(sum(size_bytes),0) FROM sites WHERE owner_id=? AND deleted_at IS NULL", identity.OwnerID).Scan(&total); err != nil {
-		return Site{}, err
+		return publishCheck{}, err
 	}
-	if total-site.SizeBytes+size > ownerQuota {
-		return Site{}, failure("quota_exceeded")
+	otherBytes := total - site.SizeBytes
+	if otherBytes+size > ownerQuota {
+		return publishCheck{}, failure("quota_exceeded")
 	}
 	if !s.freeSpace(storageReserve) {
-		return Site{}, failure("storage_full")
+		return publishCheck{}, failure("storage_full")
+	}
+	return publishCheck{site: site, format: format, size: size, files: files, otherBytes: otherBytes}, nil
+}
+
+func (s *Service) Publish(ctx context.Context, identity Identity, siteID, uploadID string, expectedGeneration int64, idempotencyKey, formsRecipientEmail string) (Site, error) {
+	if !validIdempotency(idempotencyKey) || !validStorageID(uploadID) || expectedGeneration < 0 {
+		return Site{}, failure("invalid_request")
+	}
+	digest, err := formsRecipientDigest(uploadID, formsRecipientEmail)
+	if err != nil {
+		return Site{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	check, err := s.checkPublish(ctx, identity, siteID, uploadID, expectedGeneration, idempotencyKey, digest)
+	if err != nil || check.replay {
+		return check.site, err
 	}
 	staging := filepath.Join(s.dataDir, "sites", "staging", uploadID)
+	forms, err := compileSiteForms(staging, check.format)
+	if err != nil {
+		return Site{}, err
+	}
+	if forms != nil {
+		if formsRecipientEmail == "" {
+			return Site{}, failure("forms_recipient_required")
+		}
+		actions, receiverErr := func() (map[string]string, error) {
+			s.mu.Unlock()
+			defer s.mu.Lock()
+			return s.registerSiteForms(ctx, check.site, uploadID, formsRecipientEmail, forms.schemas)
+		}()
+		check, err = s.checkPublish(ctx, identity, siteID, uploadID, expectedGeneration, idempotencyKey, digest)
+		if err != nil || check.replay {
+			return check.site, err
+		}
+		if receiverErr != nil {
+			return Site{}, receiverErr
+		}
+		delta, largest := forms.setActions(actions)
+		check.size += delta
+		if check.size > maxExpandedBytes {
+			return Site{}, failure("invalid_site_forms")
+		}
+		if check.otherBytes+check.size > ownerQuota {
+			return Site{}, failure("quota_exceeded")
+		}
+		if !s.freeSpace(storageReserve + largest) {
+			return Site{}, failure("storage_full")
+		}
+	}
 	content := filepath.Join(s.dataDir, "sites", "content", uploadID)
 	if err = syncTree(staging); err != nil {
 		return Site{}, err
@@ -161,12 +238,20 @@ func (s *Service) Publish(ctx context.Context, identity Identity, siteID, upload
 	if s.failpoint != nil {
 		s.failpoint("after_rename")
 	}
+	if forms != nil {
+		if err = forms.rewrite(content); err != nil {
+			return Site{}, err
+		}
+	}
 	if err = syncDir(filepath.Dir(staging)); err != nil {
 		return Site{}, err
 	}
 	if err = syncDir(filepath.Dir(content)); err != nil {
 		return Site{}, err
 	}
+	lock := s.siteLock(siteID)
+	lock.Lock()
+	defer lock.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Site{}, err
@@ -180,6 +265,7 @@ func (s *Service) Publish(ctx context.Context, identity Identity, siteID, upload
 	if current != expectedGeneration {
 		return Site{}, failure("generation_conflict")
 	}
+	site, size, files := check.site, check.size, check.files
 	site.Generation++
 	site.Status = "published"
 	site.SizeBytes = size
@@ -196,7 +282,9 @@ func (s *Service) Publish(ctx context.Context, identity Identity, siteID, upload
 	if _, err = tx.ExecContext(ctx, "UPDATE uploads SET state='published' WHERE id=?", uploadID); err != nil {
 		return Site{}, err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO publish_requests(owner_id,idempotency_key,site_id,upload_id,expected_generation,result_json) VALUES(?,?,?,?,?,?)", identity.OwnerID, idempotencyKey, siteID, uploadID, expectedGeneration, string(payload)); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO publish_requests
+		(owner_id,idempotency_key,site_id,upload_id,expected_generation,result_json,forms_recipient_digest)
+		VALUES(?,?,?,?,?,?,?)`, identity.OwnerID, idempotencyKey, siteID, uploadID, expectedGeneration, string(payload), digest); err != nil {
 		return Site{}, err
 	}
 	if err = tx.Commit(); err != nil {

@@ -27,7 +27,7 @@ func TestCrashRecovery(t *testing.T) {
 				os.Exit(91)
 			}
 		}
-		_, err = s.Publish(context.Background(), Identity{OwnerID: 1, KeyID: "key"}, "s-test", strings.Repeat("b", 32), 1, "crash-request")
+		_, err = s.Publish(context.Background(), Identity{OwnerID: 1, KeyID: "key"}, "s-test", strings.Repeat("b", 32), 1, "crash-request", "")
 		t.Fatalf("failpoint not reached: %v", err)
 	}
 	for _, point := range []string{"before_rename", "after_rename", "after_commit"} {

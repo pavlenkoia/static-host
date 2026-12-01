@@ -102,6 +102,30 @@ func TestMCPPublicationHTTP(t *testing.T) {
 	if response.StatusCode != 200 {
 		t.Fatalf("unauthenticated upload: %d %s", response.StatusCode, body)
 	}
+	// A malformed recipient is rejected by the private API field, while the
+	// following legacy publication confirms that the field remains optional.
+	badResult, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "sites_publish",
+		Arguments: map[string]any{
+			"site_id": created.Site.ID, "upload_id": grant.UploadID, "expected_generation": 0,
+			"idempotency_key": "once", "formsRecipientEmail": "not-an-email",
+		},
+	})
+	if err != nil || !badResult.IsError {
+		t.Fatalf("invalid forms recipient accepted: %+v %v", badResult, err)
+	}
+	rawError, err := json.Marshal(badResult.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var toolErr struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rawError, &toolErr); err != nil || toolErr.Error.Code != "invalid_forms_recipient_email" {
+		t.Fatalf("expected invalid_forms_recipient_email, got %s: %v", rawError, err)
+	}
 	var published struct {
 		Site publication.Site `json:"site"`
 	}

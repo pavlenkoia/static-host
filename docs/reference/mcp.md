@@ -19,7 +19,7 @@ Go SDK v1.8.0: при протоколе по умолчанию `2026-07-28` `C
 | `sites_get` | `site_id` | `site`, включая текущую `generation` |
 | `sites_delete` | `site_id` | `deleted`, `site_id`; удаление без восстановления |
 | `uploads_create` | `site_id`, `format` (`zip` или `tar.gz`), `expected_generation` | Upload grant |
-| `sites_publish` | `site_id`, `upload_id`, `expected_generation`, `idempotency_key` | `site` после публикации |
+| `sites_publish` | `site_id`, `upload_id`, `expected_generation`, `idempotency_key`; `formsRecipientEmail` обязателен только для архива с формами v1 | `site` после публикации |
 | `domains_list` | `site_id` | `domains` сайта |
 | `domains_add` | `site_id`, `hostname` | `domain`, новая или существующая заявка |
 | `domains_check` | `site_id`, `domain_id` | `domain`, текущий статус после постановки проверки |
@@ -48,6 +48,22 @@ Go SDK v1.8.0: при протоколе по умолчанию `2026-07-28` `C
 
 Upload одноразовый. Отзыв, удаление или истечение выдавшего ключа запрещают передачу; действительность ключа проверяется до и после приёма. Истёкший или испорченный upload требует нового grant.
 
+### Формы сайта
+
+`sites_publish` принимает `formsRecipientEmail` для ZIP-архива с формами v1. Это адрес получателя, передаваемый только при публикации; он не становится публичным и не записывается в HTML или манифест. Для обычного сайта параметр не нужен, интеграция с приёмником не вызывается. Для форм адрес обязателен и должен быть корректным email.
+
+Признаки v1: отмеченный `<form data-site-form>`, наличие всех трёх файлов `forms.json`, `site-forms.js`, `site-forms.css` в корне или корневой JSON-объект `forms.json` с ключами `version` и `forms`. Для v1 нужен ZIP с этими тремя файлами и `index.html` в корне; JS и CSS не должны быть пустыми. Манифест — один JSON-объект с `version: 1` и непустым `forms`; неизвестные ключи запрещены, `required` у каждого поля — явный boolean. Лимиты v1: 1 МиБ на манифест и 8 МиБ на HTML-страницу с отмеченной формой.
+
+На всех `.html` и `.htm` страницах отмеченная форма должна явно задавать `method="post"`, ссылаться на известный ID и совпадать со схемой по именам, типам и обязательности связанных полей. Каждый ID должен встретиться хотя бы раз; повторные экземпляры получают один и тот же URL. Формы внутри `template` не регистрируются. Файловые поля, нестандартный `enctype` и переопределение `action`, `method` или `enctype` на submit-контролах не поддерживаются. Сервис заменяет `action` только в открывающих тегах отмеченных форм; остальной HTML и ассеты сохраняются.
+
+Перед переключением снимка static-host отправляет регистрацию отдельному настроенному HTTPS-приёмнику. Запрос авторизуется отдельным серверным Bearer-токеном и несёт идентификаторы сайта/upload, origin сайта, email и согласованные схемы форм; этот токен не совпадает с MCP-ключом. Публичная отправка из браузера выполняется напрямую на выданный `action` как `application/x-www-form-urlencoded`, без MCP-ключа, токена регистрации и адреса получателя. Полученные адреса должны быть публичными HTTPS URL; приёмник должен поддерживать браузерный CORS для origin сайта и принимать отправки без перенаправления.
+
+Контракт регистрации: один `POST` на настроенный URL с `Authorization: Bearer <token>`, `Content-Type: application/json`, `Accept: application/json` и `Idempotency-Key` — hex SHA-256 тела запроса. JSON имеет поля `version: 1`, `siteId`, `uploadId`, `siteOrigin`, `recipientEmail`, `forms`; каждая форма содержит `id`, `title`, `fields`, а каждое поле — `name`, `type`, `required`. Приёмник атомарно создаёт привязки и для повторённого ключа возвращает те же адреса. Ответ — JSON вида `{"actions":{"booking":"https://receiver.example/submit/opaque-id"}}`: ровно один публичный HTTPS action на каждый запрошенный ID, без лишних/дублирующихся ключей и с различными адресами. Адреса ограничены 2048 байтами, без userinfo/fragment и не должны содержать адрес получателя, в том числе percent-encoded. Запрос ограничен общим timeout 5 секунд; перенаправления запрещены. static-host не обращается к выданным URL до отправки браузером.
+
+Успешный ответ — только 2xx, не более 1 МиБ. Другой upload или получатель создаёт новые привязки, не меняя адреса предыдущего снимка, даже если после регистрации локальная публикация не завершилась. Публичный `action` должен принимать URL-encoded POST и отвечать 2xx без перенаправления, разрешая CORS фактическому системному или собственному origin. Для запроса без credentials допустим `Access-Control-Allow-Origin: *`.
+
+Без настроенной пары URL/токена формы не публикуются. Ошибка регистрации оставляет upload готовым для повтора до истечения срока и не переключает предыдущий снимок. Успешный повтор с теми же аргументами, включая email, не обращается к приёмнику; добавление, удаление или изменение email при том же `idempotency_key` конфликтует. SQLite хранит только дайджест получателя, привязанный к upload. Регистрация не проверяет владение адресом и не гарантирует доставку письма: это внешняя ответственность приёмника.
+
 ## Архив и лимиты
 
 | Ограничение | Значение |
@@ -71,7 +87,7 @@ Slug строится из имени: нижний регистр, трансл
 
 ## Ошибки
 
-Ошибки инструментов имеют `isError` и объект `error` с `code` и `message`. Основные коды: `invalid_request`, `site_not_found`, `generation_conflict`, `idempotency_conflict`, `upload_busy`, `upload_not_ready`, `upload_expired`, `quota_exceeded`, `storage_full`, `service_unavailable`.
+Ошибки инструментов имеют `isError` и объект `error` с `code` и `message`. Основные коды: `invalid_request`, `invalid_forms_recipient_email`, `forms_recipient_required`, `invalid_site_forms`, `forms_receiver_not_configured`, `forms_receiver_failed`, `site_not_found`, `generation_conflict`, `idempotency_conflict`, `upload_busy`, `upload_not_ready`, `upload_expired`, `quota_exceeded`, `storage_full`, `service_unavailable`.
 
 HTTP PUT возвращает JSON-ошибку; в частности: неверный/неизвестный capability — 404, недействительный ключ — 401, истечение — 410, неготовое состояние — 409, неверный Content-Type/архив — 400, большой архив — 413, нехватка диска — 507. Не повторяйте PUT вслепую после начала приёма.
 
