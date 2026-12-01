@@ -43,6 +43,23 @@ type siteForm struct {
 	Fields []siteFormField `json:"fields"`
 }
 
+func validSiteForm(form siteForm) bool {
+	if strings.TrimSpace(form.ID) == "" || strings.TrimSpace(form.Title) == "" || len(form.Fields) == 0 {
+		return false
+	}
+	names := make(map[string]struct{}, len(form.Fields))
+	for _, field := range form.Fields {
+		if strings.TrimSpace(field.Name) == "" || strings.TrimSpace(field.Type) == "" || field.Required == nil {
+			return false
+		}
+		if _, exists := names[field.Name]; exists {
+			return false
+		}
+		names[field.Name] = struct{}{}
+	}
+	return true
+}
+
 type formsManifestV1 struct {
 	Version int        `json:"version"`
 	Forms   []siteForm `json:"forms"`
@@ -122,21 +139,11 @@ func compileSiteForms(root, format string) (*siteForms, error) {
 		}
 		schemas = make(map[string]siteForm, len(decoded.Forms))
 		for _, form := range decoded.Forms {
-			if strings.TrimSpace(form.ID) == "" || strings.TrimSpace(form.Title) == "" || len(form.Fields) == 0 {
+			if !validSiteForm(form) {
 				return failure("invalid_site_forms")
 			}
 			if _, exists := schemas[form.ID]; exists {
 				return failure("invalid_site_forms")
-			}
-			names := make(map[string]struct{}, len(form.Fields))
-			for _, field := range form.Fields {
-				if strings.TrimSpace(field.Name) == "" || strings.TrimSpace(field.Type) == "" || field.Required == nil {
-					return failure("invalid_site_forms")
-				}
-				if _, exists := names[field.Name]; exists {
-					return failure("invalid_site_forms")
-				}
-				names[field.Name] = struct{}{}
 			}
 			schemas[form.ID] = form
 		}

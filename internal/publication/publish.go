@@ -19,6 +19,8 @@ import (
 
 const ownerQuota int64 = 5 << 30
 
+const formActionPrefix = "/.well-known/static-host-form"
+
 func (s *Service) siteLock(id string) *sync.RWMutex {
 	s.locksMu.Lock()
 	defer s.locksMu.Unlock()
@@ -190,21 +192,28 @@ func (s *Service) Publish(ctx context.Context, identity Identity, siteID, upload
 	if err != nil {
 		return Site{}, err
 	}
+	var tokens []string
 	if forms != nil {
 		if formsRecipientEmail == "" {
 			return Site{}, failure("forms_recipient_required")
 		}
-		actions, receiverErr := func() (map[string]string, error) {
-			s.mu.Unlock()
-			defer s.mu.Lock()
-			return s.registerSiteForms(ctx, check.site, uploadID, formsRecipientEmail, forms.schemas)
-		}()
-		check, err = s.checkPublish(ctx, identity, siteID, uploadID, expectedGeneration, idempotencyKey, digest)
-		if err != nil || check.replay {
-			return check.site, err
+		var enabled bool
+		err = s.db.QueryRowContext(ctx, "SELECT enabled FROM forms_mail_settings WHERE id=1").Scan(&enabled)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return Site{}, failure("service_unavailable")
 		}
-		if receiverErr != nil {
-			return Site{}, receiverErr
+		if !enabled {
+			return Site{}, failure("forms_mail_not_configured")
+		}
+		tokens = make([]string, len(forms.schemas))
+		actions := make(map[string]string, len(forms.schemas))
+		for i, schema := range forms.schemas {
+			token, err := randomID()
+			if err != nil {
+				return Site{}, failure("service_unavailable")
+			}
+			tokens[i] = token
+			actions[schema.ID] = check.site.URL + formActionPrefix + "/" + token
 		}
 		delta, largest := forms.setActions(actions)
 		check.size += delta
@@ -264,6 +273,22 @@ func (s *Service) Publish(ctx context.Context, identity Identity, siteID, upload
 	}
 	if current != expectedGeneration {
 		return Site{}, failure("generation_conflict")
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM site_form_actions WHERE site_id=?", siteID); err != nil {
+		return Site{}, failure("service_unavailable")
+	}
+	if forms != nil {
+		for i, schema := range forms.schemas {
+			payload, err := json.Marshal(schema)
+			if err != nil {
+				return Site{}, failure("service_unavailable")
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO site_form_actions(token,site_id,content_dir,recipient_email,schema_json)
+				VALUES(?,?,?,?,?)`, tokens[i], siteID, uploadID, formsRecipientEmail, string(payload))
+			if err != nil {
+				return Site{}, failure("service_unavailable")
+			}
+		}
 	}
 	site, size, files := check.site, check.size, check.files
 	site.Generation++
@@ -351,6 +376,9 @@ func (s *Service) Delete(ctx context.Context, ownerID int64, siteID string) erro
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM publish_requests WHERE site_id=?", siteID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM site_form_actions WHERE site_id=?", siteID); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

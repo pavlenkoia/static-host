@@ -45,8 +45,7 @@ func run() error {
 		BaseDomain:          cfg.BaseDomain,
 		DomainIngressIPs:    cfg.DomainIngressIPs,
 		DomainReservedHosts: cfg.DomainReservedHosts,
-		FormsReceiverURL:    cfg.FormsReceiverURL,
-		FormsReceiverToken:  cfg.FormsReceiverToken,
+		FormsMailCipher:     keyCipher,
 	})
 	if err != nil {
 		return err

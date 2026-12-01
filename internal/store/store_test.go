@@ -27,7 +27,7 @@ func TestOpenAndReopen(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("database permissions: %v %v", info, err)
 	}
-	if _, err := db.Exec(`PRAGMA user_version=8`); err != nil {
+	if _, err := db.Exec(`PRAGMA user_version=9`); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -64,7 +64,7 @@ PRAGMA user_version=1;`)
 	}
 	defer db.Close()
 	var version, count int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 7 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 8 {
 		t.Fatal(version, err)
 	}
 	if err = db.QueryRow("SELECT count(*) FROM agent_keys WHERE token_ciphertext IS NULL AND ((id='active' AND token_hash=x'02' AND expires_at=20 AND revoked_at IS NULL) OR (id='revoked' AND token_hash=x'03' AND expires_at=30 AND revoked_at=5))").Scan(&count); err != nil || count != 2 {
@@ -109,7 +109,7 @@ PRAGMA user_version=5;`)
 		t.Fatal(err)
 	}
 	var version, count int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 7 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 8 {
 		t.Fatalf("schema version %d: %v", version, err)
 	}
 	if err = db.QueryRow("SELECT count(*) FROM sites WHERE id='site' AND name='kept' AND created_at=10").Scan(&count); err != nil || count != 1 {
@@ -122,6 +122,11 @@ PRAGMA user_version=5;`)
 	if err = db.QueryRow("SELECT count(*) FROM domains").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("new domains table count %d: %v", count, err)
 	}
+	for _, table := range []string{"forms_mail_settings", "site_form_actions"} {
+		if err = db.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s: expected no inferred settings or bindings, count %d: %v", table, count, err)
+		}
+	}
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +135,7 @@ PRAGMA user_version=5;`)
 		t.Fatalf("reopening migrated database: %v", err)
 	}
 	defer db.Close()
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 7 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 8 {
 		t.Fatalf("reopened schema version %d: %v", version, err)
 	}
 }
@@ -233,10 +238,42 @@ PRAGMA user_version=3;`)
 	}
 	defer db.Close()
 	var version, count int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 7 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 8 {
 		t.Fatal(version, err)
 	}
 	if err = db.QueryRow("SELECT count(*) FROM agent_keys WHERE id='key' AND token_hash=x'0102' AND token_ciphertext=x'0304'").Scan(&count); err != nil || count != 1 {
 		t.Fatal(count, err)
+	}
+}
+
+func TestMigrationV7PreservesFormsReplay(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "static-host.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE sites(id TEXT PRIMARY KEY);
+CREATE TABLE publish_requests(owner_id INTEGER NOT NULL, idempotency_key TEXT NOT NULL, site_id TEXT NOT NULL REFERENCES sites(id), upload_id TEXT NOT NULL, expected_generation INTEGER NOT NULL, result_json TEXT NOT NULL, forms_recipient_digest TEXT NOT NULL DEFAULT '', PRIMARY KEY(owner_id,idempotency_key));
+INSERT INTO sites VALUES('site');
+INSERT INTO publish_requests VALUES(1,'forms-replay','site','upload',1,'{"generation":2}','existing-digest');
+PRAGMA user_version=7;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var version int
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 8 {
+		t.Fatalf("schema version %d: %v", version, err)
+	}
+	var digest, result string
+	if err = db.QueryRow("SELECT forms_recipient_digest,result_json FROM publish_requests WHERE idempotency_key='forms-replay'").Scan(&digest, &result); err != nil || digest != "existing-digest" || result != `{"generation":2}` {
+		t.Fatalf("forms replay not preserved: digest %q, result %q: %v", digest, result, err)
 	}
 }

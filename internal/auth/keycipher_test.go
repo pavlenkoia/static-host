@@ -53,3 +53,22 @@ func TestLoadKeyCipher(t *testing.T) {
 		t.Fatal("key file unexpectedly created")
 	}
 }
+
+func TestLoadKeyCipherWithExistingFormsMailSecret(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec(`INSERT INTO forms_mail_settings
+		VALUES (1,0,'mail.example.org:587','sender@example.org',x'01','subject','body')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = LoadKeyCipher(dir, db); err == nil {
+		t.Fatal("recreated missing key for SMTP settings")
+	}
+	if _, err = os.Stat(filepath.Join(dir, "agent-key-encryption.key")); !os.IsNotExist(err) {
+		t.Fatalf("key file must not exist: %v", err)
+	}
+}

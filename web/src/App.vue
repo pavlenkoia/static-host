@@ -5,6 +5,7 @@ import type { AgentKey, Domain, Site } from './components/types'
 import KeyList from './components/KeyList.vue'
 import SiteList from './components/SiteList.vue'
 import KeyCreateDialog from './components/KeyCreateDialog.vue'
+import FormsMailDialog from './components/FormsMailDialog.vue'
 import UiButton from './components/ui/UiButton.vue'
 import UiField from './components/ui/UiField.vue'
 import UiInput from './components/ui/UiInput.vue'
@@ -15,7 +16,7 @@ import UiSkeleton from './components/ui/UiSkeleton.vue'
 import SiteDomainsDialog from './components/SiteDomainsDialog.vue'
 const router=useRouter()
 const user=ref(''),csrf=ref(''),login=ref(''),password=ref(''),sessionError=ref(''),loginError=ref(''),listError=ref(''),dialogError=ref(''),notice=ref('')
-const sessionLoading=ref(true),listLoading=ref(false),loginBusy=ref(false),logoutBusy=ref(false),createBusy=ref(false),createOpen=ref(false),confirmBusy=ref(false)
+const sessionLoading=ref(true),listLoading=ref(false),loginBusy=ref(false),logoutBusy=ref(false),createBusy=ref(false),createOpen=ref(false),formsMailOpen=ref(false),confirmBusy=ref(false)
 const keys=ref<AgentKey[]>([]),revealed=ref<Record<string,string>>({}),busy=ref<Record<string,boolean>>({}),confirmation=ref<{key:AgentKey;action:'revoke'|'delete'}|null>(null)
 const sites=ref<Site[]>([]),siteError=ref(''),siteLoading=ref(false),siteDialogError=ref(''),siteDeleting=ref(false),siteConfirmation=ref<Site|null>(null),domainSite=ref<Site|null>(null)
 const siteDomains = ref<Record<string, Domain[]>>({})
@@ -38,8 +39,9 @@ function closeDomains() {
   if (site) void loadSiteDomains(site)
 }
 let generation=0,sessionGeneration=0
-function clearSecrets(){generation++;revealed.value={}}
-function clearSession(){sessionGeneration++;clearSecrets();user.value='';csrf.value='';keys.value=[];sites.value=[];siteDomains.value={};domainErrors.value={};siteConfirmation.value=null;siteError.value='';siteDialogError.value='';createOpen.value=false;confirmation.value=null;domainSite.value=null}
+const secretGeneration=ref(0)
+function clearSecrets(){generation++;secretGeneration.value++;revealed.value={}}
+function clearSession(){sessionGeneration++;clearSecrets();user.value='';csrf.value='';keys.value=[];sites.value=[];siteDomains.value={};domainErrors.value={};siteConfirmation.value=null;siteError.value='';siteDialogError.value='';createOpen.value=false;formsMailOpen.value=false;confirmation.value=null;domainSite.value=null}
 function visibility(){if(document.hidden)clearSecrets()}
 watch(()=>router.currentRoute.value.path,clearSecrets)
 onMounted(()=>{document.addEventListener('visibilitychange',visibility);refresh()})
@@ -48,7 +50,7 @@ class ApiError extends Error { code:string|null; constructor(message:string,code
 async function api(path:string,method='GET',body?:unknown){
  const headers:Record<string,string>={};if(body!==undefined)headers['Content-Type']='application/json';if(method!=='GET'&&csrf.value)headers['X-CSRF-Token']=csrf.value
  const response=await fetch(path,{method,headers,credentials:'same-origin',...(body!==undefined?{body:JSON.stringify(body)}:{})})
- if(!response.ok){if(response.status===401&&path!=='/api/login'){clearSession();await router.replace('/login')}let payload:any=null;try{payload=await response.json()}catch{};const codes=['invalid_domain','invalid_request','site_not_found','domain_not_found','domain_conflict','reserved_domain','domains_disabled'];const code=typeof payload?.code==='string'?payload.code:codes.includes(payload?.error)?payload.error:null;throw new ApiError(response.status===401&&path==='/api/login'?'Неверный логин или пароль':`Ошибка сервиса (${response.status})`,code)}
+ if(!response.ok){if(response.status===401&&path!=='/api/login'){clearSession();await router.replace('/login')}let payload:any=null;try{payload=await response.json()}catch{};const codes=['invalid_domain','invalid_request','site_not_found','domain_not_found','domain_conflict','reserved_domain','domains_disabled','invalid_mail_settings','invalid_mail_template','smtp_password_required','https_required','smtp_not_configured','smtp_connect_failed','smtp_starttls_failed','smtp_auth_failed'];const code=typeof payload?.code==='string'?payload.code:codes.includes(payload?.error)?payload.error:null;throw new ApiError(response.status===401&&path==='/api/login'?'Неверный логин или пароль':`Ошибка сервиса (${response.status})`,code)}
  return response.status===204?null:response.json()
 }
 const message=(e:unknown)=>e instanceof Error?e.message:'Ошибка сервиса'
@@ -88,7 +90,7 @@ function openDomains(site:Site){domainSite.value=site}
  <div v-else class="mx-auto max-w-[1120px] px-4 md:px-6">
   <header class="flex h-[72px] items-center justify-between border-b border-border md:h-20">
    <div class="flex items-center gap-2.5 text-[17px] font-semibold tracking-tight"><span class="grid size-8 place-items-center rounded-control bg-accent text-white">s</span> static-host</div>
-   <div class="flex items-center gap-3 text-muted"><span class="hidden md:inline">{{ user }}</span><UiButton variant="ghost" :loading="logoutBusy" @click="signOut">Выйти</UiButton></div>
+   <div class="flex items-center gap-3 text-muted"><span class="hidden md:inline">{{ user }}</span><UiButton variant="ghost" @click="formsMailOpen=true">Почта для форм</UiButton><UiButton variant="ghost" :loading="logoutBusy" @click="signOut">Выйти</UiButton></div>
   </header>
   <main class="pt-8 pb-20 md:pt-12">
    <section class="mb-12" aria-labelledby="sites-heading">
@@ -116,6 +118,7 @@ function openDomains(site:Site){domainSite.value=site}
    <template #footer><UiButton :disabled="siteDeleting" @click="siteConfirmation=null">Отмена</UiButton><UiButton variant="danger" :loading="siteDeleting" @click="deleteSite">Удалить</UiButton></template>
   </UiDialog>
   <KeyCreateDialog :open="createOpen" :busy="createBusy" :error="dialogError" @close="createOpen=false" @submit="create"/>
+  <FormsMailDialog :open="formsMailOpen" :api="api" :session-generation="sessionGeneration" :secret-generation="secretGeneration" @close="formsMailOpen=false"/>
   <SiteDomainsDialog :open="!!domainSite" :site="domainSite" :api="api" :session-generation="sessionGeneration" @close="closeDomains"/>
   <UiDialog :open="!!confirmation" :title="confirmation?.action==='delete'?'Удалить ключ?':'Отозвать ключ?'" :description="confirmation?.action==='delete'?'Ключ будет удалён без возможности восстановления. Если он активен, агент сразу потеряет доступ.':'Доступ агента прекратится немедленно.'" :busy="confirmBusy" @close="confirmation=null">
    <p v-if="confirmation">Ключ: <strong>{{ confirmation.key.name }}</strong></p><UiNotice v-if="dialogError" tone="error">{{ dialogError }}</UiNotice>

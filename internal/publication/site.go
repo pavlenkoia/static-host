@@ -20,11 +20,16 @@ import (
 
 func (s *Service) SiteHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		isForm := r.URL.Path == formActionPrefix || strings.HasPrefix(r.URL.Path, formActionPrefix+"/")
+		if isForm {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		}
 		if siteControlPath(r.URL.Path) {
 			http.NotFound(w, r)
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if !isForm && r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -50,6 +55,18 @@ func (s *Service) SiteHandler() http.Handler {
 		if siteControlPath(decoded) {
 			http.NotFound(w, r)
 			return
+		}
+		if isForm {
+			token := strings.TrimPrefix(decoded, formActionPrefix+"/")
+			if decoded != escaped || !strings.HasPrefix(decoded, formActionPrefix+"/") || !validStorageID(token) {
+				http.NotFound(w, r)
+				return
+			}
+			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", http.MethodPost)
+				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
 		}
 		const probeRoot = "/.well-known/static-host-domain"
 		isProbe := strings.HasPrefix(decoded, probeRoot+"/")
@@ -117,6 +134,10 @@ func (s *Service) SiteHandler() http.Handler {
 		}
 		if err != nil {
 			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if isForm {
+			s.serveFormSubmission(w, r, host, id, strings.TrimPrefix(decoded, formActionPrefix+"/"))
 			return
 		}
 

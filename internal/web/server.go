@@ -82,12 +82,15 @@ func jsonReply(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeLimited(w, r, v, 4096)
+}
+func decodeLimited(w http.ResponseWriter, r *http.Request, v any, maxBytes int64) bool {
 	ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if ct != "application/json" {
 		jsonError(w, 415, "unsupported_media_type")
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	if d.Decode(v) != nil {
@@ -192,6 +195,10 @@ func (s *Server) require(w http.ResponseWriter, r *http.Request, mutation bool) 
 }
 func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
+	case "/api/forms-mail":
+		s.formsMail(w, r)
+	case "/api/forms-mail/check":
+		s.checkFormsMail(w, r)
 	case "/api/session":
 		if r.Method != "GET" {
 			jsonError(w, 405, "method_not_allowed")

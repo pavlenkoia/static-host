@@ -53,7 +53,7 @@ func initialize(db *sql.DB) error {
 	if err = tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 7 {
+	if version > 8 {
 		return fmt.Errorf("unsupported database schema version %d", version)
 	}
 	if version == 0 {
@@ -139,6 +139,29 @@ PRAGMA user_version=6;`)
 	if version <= 6 {
 		_, err = tx.Exec(`ALTER TABLE publish_requests ADD COLUMN forms_recipient_digest TEXT NOT NULL DEFAULT '';
 PRAGMA user_version=7;`)
+		if err != nil {
+			return err
+		}
+	}
+	if version <= 7 {
+		_, err = tx.Exec(`CREATE TABLE forms_mail_settings (
+id INTEGER PRIMARY KEY CHECK(id=1),
+enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+smtp_addr TEXT NOT NULL,
+smtp_username TEXT NOT NULL,
+smtp_password_ciphertext BLOB,
+subject_template TEXT NOT NULL,
+body_template TEXT NOT NULL
+);
+CREATE TABLE site_form_actions (
+token TEXT PRIMARY KEY,
+site_id TEXT NOT NULL REFERENCES sites(id),
+content_dir TEXT NOT NULL,
+recipient_email TEXT NOT NULL,
+schema_json TEXT NOT NULL
+);
+CREATE INDEX site_form_actions_site ON site_form_actions(site_id);
+PRAGMA user_version=8;`)
 		if err != nil {
 			return err
 		}

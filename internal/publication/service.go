@@ -2,12 +2,12 @@ package publication
 
 import (
 	"context"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -23,12 +23,12 @@ type Identity struct {
 	KeyID   string
 }
 type Options struct {
-	UploadOrigin, SiteSuffix             string
-	Local                                bool
-	BaseDomain                           string
-	DomainIngressIPs                     []netip.Addr
-	DomainReservedHosts                  []string
-	FormsReceiverURL, FormsReceiverToken string
+	UploadOrigin, SiteSuffix string
+	Local                    bool
+	BaseDomain               string
+	DomainIngressIPs         []netip.Addr
+	DomainReservedHosts      []string
+	FormsMailCipher          cipher.AEAD
 }
 type UploadStatus struct {
 	ID        string  `json:"id"`
@@ -54,25 +54,27 @@ func (e *Error) Error() string  { return e.Code }
 func failure(code string) error { return &Error{Code: code} }
 
 type Service struct {
-	db                     *sql.DB
-	dataDir                string
-	options                Options
-	mu                     sync.Mutex
-	locksMu                sync.Mutex
-	locks                  map[string]*sync.RWMutex
-	stop                   chan struct{}
-	done                   chan struct{}
-	domainDone             chan struct{}
-	domainWake             chan struct{}
-	failpoint              func(string)
-	spaceCheck             func(int64) bool
-	formsReceiverTransport http.RoundTripper // Set only by tests to trust their TLS server.
-	now                    func() time.Time
-	domainResolver         domainResolver
-	domainProbePort        int
-	domainRootCAs          *x509.CertPool
-	manualChecksMu         sync.Mutex
-	manualChecks           map[string]time.Time
+	db               *sql.DB
+	dataDir          string
+	options          Options
+	mu               sync.Mutex
+	locksMu          sync.Mutex
+	locks            map[string]*sync.RWMutex
+	stop             chan struct{}
+	done             chan struct{}
+	domainDone       chan struct{}
+	domainWake       chan struct{}
+	failpoint        func(string)
+	spaceCheck       func(int64) bool
+	formsMailCipher  cipher.AEAD
+	formsMailRootCAs *x509.CertPool // Tests may trust a local SMTP server.
+	formsMailLimits  formMailLimits
+	now              func() time.Time
+	domainResolver   domainResolver
+	domainProbePort  int
+	domainRootCAs    *x509.CertPool
+	manualChecksMu   sync.Mutex
+	manualChecks     map[string]time.Time
 }
 
 func New(db *sql.DB, dataDir string, options Options) (*Service, error) {
@@ -80,6 +82,7 @@ func New(db *sql.DB, dataDir string, options Options) (*Service, error) {
 		db:              db,
 		dataDir:         dataDir,
 		options:         options,
+		formsMailCipher: options.FormsMailCipher,
 		locks:           make(map[string]*sync.RWMutex),
 		stop:            make(chan struct{}),
 		done:            make(chan struct{}),

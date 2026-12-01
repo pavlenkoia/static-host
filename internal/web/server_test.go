@@ -29,7 +29,9 @@ func testCipher(t *testing.T) cipher.AEAD {
 }
 func testPublications(t *testing.T, db *sql.DB) *publication.Service {
 	t.Helper()
-	s, err := publication.New(db, t.TempDir(), publication.Options{UploadOrigin: "http://127.0.0.1:8080", SiteSuffix: "localhost:8080", Local: true})
+	s, err := publication.New(db, t.TempDir(), publication.Options{
+		UploadOrigin: "http://127.0.0.1:8080", SiteSuffix: "localhost:8080", Local: true, FormsMailCipher: testCipher(t),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

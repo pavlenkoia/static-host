@@ -6,20 +6,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"reflect"
+	"regexp"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 
+	"static-host/internal/auth"
 	"static-host/internal/store"
 )
 
@@ -29,11 +24,37 @@ const formsManifest = `{"version":1,"forms":[{"id":"booking","title":"Booking","
 
 const formsHTML = `<!doctype html><html><body><form data-site-form="booking" method="post" action="/old" ACTION="/ignored"><input name="phone" type="tel" required><button type="submit" disabled>Send</button><p data-site-form-note>Note</p></form><form data-site-form="feedback" method="POST"><input name="message" required><button type="submit" disabled>Send</button></form></body></html>`
 
-const (
-	bookingAction   = "https://forms.example.net/submit/f_901?a=1&b=2"
-	feedbackAction  = "https://forms.example.net/submit/f_902"
-	receiverActions = `{"actions":{"booking":"` + bookingAction + `","feedback":"` + feedbackAction + `"}}`
-)
+const formsSender = "sender@example.com"
+const formsPassword = " smtp app password "
+
+var actionAttr = regexp.MustCompile(`action="([^"]+` + regexp.QuoteMeta(formActionPrefix) + `/[0-9a-f]{32})"`)
+
+func formActions(t *testing.T, html, siteURL string, count int) []string {
+	t.Helper()
+	matches := actionAttr.FindAllStringSubmatch(html, -1)
+	if len(matches) != count {
+		t.Fatalf("action count = %d, want %d: %s", len(matches), count, html)
+	}
+	actions := make([]string, len(matches))
+	for i, match := range matches {
+		if !strings.HasPrefix(match[1], siteURL+formActionPrefix+"/") {
+			t.Fatalf("not a system action: %s", match[1])
+		}
+		actions[i] = match[1]
+	}
+	return actions
+}
+
+func saveTestFormsMail(t *testing.T, s *Service, host string, port int, enabled bool, password *string, subject, body string) {
+	t.Helper()
+	_, err := s.SaveFormsMailSettings(t.Context(), FormsMailSettingsInput{
+		Enabled: &enabled, Host: host, Port: port, Username: formsSender, Password: password,
+		SubjectTemplate: subject, BodyTemplate: body,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 
 func formsArchive(t *testing.T, html, manifest string) []byte {
 	t.Helper()
@@ -61,7 +82,7 @@ func formsZIP(t *testing.T, files map[string]string) []byte {
 	return out.Bytes()
 }
 
-func formsFixture(t *testing.T, archive []byte, receiverURL, token string) (*Service, Identity, Site, UploadGrant, *sql.DB) {
+func formsFixture(t *testing.T, archive []byte) (*Service, Identity, Site, UploadGrant, *sql.DB) {
 	t.Helper()
 	dir := t.TempDir()
 	db, err := store.Open(dir)
@@ -73,7 +94,11 @@ func formsFixture(t *testing.T, archive []byte, receiverURL, token string) (*Ser
 	if _, err = db.Exec("INSERT INTO agent_keys(id,owner_id,name,token_hash,created_at) VALUES('forms-key',1,'test',?,1)", keyHash[:]); err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(db, dir, Options{UploadOrigin: "http://localhost:8081", SiteSuffix: "localhost:8081", Local: true, FormsReceiverURL: receiverURL, FormsReceiverToken: token})
+	key, err := auth.LoadKeyCipher(dir, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(db, dir, Options{UploadOrigin: "http://localhost:8081", SiteSuffix: "localhost:8081", Local: true, FormsMailCipher: key})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,60 +135,31 @@ func formsErrorCode(t *testing.T, err error, want string) {
 	}
 }
 
-func TestPublishFormsRegistersAndRewritesOnlyMarkedForms(t *testing.T) {
-	var requests atomic.Int32
-	registrations := make(chan formsRegistration, 4)
-	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer receiver-secret" || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Accept") != "application/json" {
-			t.Errorf("receiver request headers: %s %+v", r.Method, r.Header)
-		}
-		key := r.Header.Get("Idempotency-Key")
-		if len(key) != 64 {
-			t.Errorf("bad idempotency key %q", key)
-		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Error(err)
-		}
-		digest := sha256.Sum256(body)
-		if key != hex.EncodeToString(digest[:]) {
-			t.Errorf("idempotency key does not hash body: %s", key)
-		}
-		var received formsRegistration
-		if err := json.Unmarshal(body, &received); err != nil {
-			t.Error(err)
-		}
-		registrations <- received
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, receiverActions)
-	}))
-	defer receiver.Close()
+func TestPublishFormsRewritesOnlyMarkedForms(t *testing.T) {
 	archive := formsArchive(t, formsHTML, formsManifest)
-	s, identity, site, grant, _ := formsFixture(t, archive, receiver.URL, "receiver-secret")
-	s.formsReceiverTransport = receiver.Client().Transport
+	s, identity, site, grant, db := formsFixture(t, archive)
+	// A configured but unreachable SMTP peer must not prevent publication.
+	password := formsPassword
+	saveTestFormsMail(t, s, "127.0.0.1", 1, true, &password, defaultFormsMailSubject, defaultFormsMailBody)
 	published, err := s.Publish(context.Background(), identity, site.ID, grant.UploadID, 0, "forms-once", formsEmail)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls := requests.Load(); calls != 1 {
-		t.Fatalf("receiver calls = %d, want 1", calls)
-	}
-	received := <-registrations
-	var manifest formsManifestV1
-	if err := json.Unmarshal([]byte(formsManifest), &manifest); err != nil {
-		t.Fatal(err)
-	}
-	want := formsRegistration{Version: 1, SiteID: site.ID, UploadID: grant.UploadID, SiteOrigin: site.URL, RecipientEmail: formsEmail, Forms: manifest.Forms}
-	if !reflect.DeepEqual(received, want) {
-		t.Fatalf("registration payload: %#v, want %#v", received, want)
+	var bindings int
+	err = db.QueryRow(`SELECT count(*) FROM site_form_actions WHERE site_id=? AND content_dir=? AND recipient_email=?`, site.ID, grant.UploadID, formsEmail).Scan(&bindings)
+	if err != nil || bindings != 2 {
+		t.Fatalf("stored %d bindings, want 2: %v", bindings, err)
 	}
 	got, err := osReadSiteFile(t, s, published, "index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantHTML := strings.ReplaceAll(formsHTML, `action="/old" ACTION="/ignored"`, `action="https://forms.example.net/submit/f_901?a=1&amp;b=2"`)
-	wantHTML = strings.ReplaceAll(wantHTML, `method="POST">`, `method="POST" action="`+feedbackAction+`">`)
+	actions := formActions(t, got, site.URL, 2)
+	if actions[0] == actions[1] || strings.Contains(got, formsEmail) {
+		t.Fatalf("public actions are not distinct opaque URLs: %s", got)
+	}
+	wantHTML := strings.Replace(formsHTML, `action="/old" ACTION="/ignored"`, `action="`+actions[0]+`"`, 1)
+	wantHTML = strings.Replace(wantHTML, `method="POST">`, `method="POST" action="`+actions[1]+`">`, 1)
 	if got != wantHTML {
 		t.Fatalf("unexpected published HTML: %s", got)
 	}
@@ -208,12 +204,10 @@ func TestPublishFormsRegistersAndRewritesOnlyMarkedForms(t *testing.T) {
 			}
 		}
 	}
+	saveTestFormsMail(t, s, "127.0.0.1", 1, false, nil, defaultFormsMailSubject, defaultFormsMailBody)
 	replay, err := s.Publish(context.Background(), identity, site.ID, grant.UploadID, 0, "forms-once", formsEmail)
 	if err != nil || replay != published {
 		t.Fatalf("replay = %+v, %v", replay, err)
-	}
-	if calls := requests.Load(); calls != 1 {
-		t.Fatalf("replay called receiver: %d calls", calls)
 	}
 	_, err = s.Publish(context.Background(), identity, site.ID, grant.UploadID, 0, "forms-once", "other@example.com")
 	formsErrorCode(t, err, "idempotency_conflict")
@@ -233,13 +227,7 @@ func osReadSiteFile(t *testing.T, s *Service, site Site, path string) (string, e
 	return w.Body.String(), nil
 }
 
-func TestPublishFormsRejectsInvalidInputsBeforeReceiver(t *testing.T) {
-	var calls atomic.Int32
-	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		io.WriteString(w, `{"actions":{"booking":"https://forms.example.net/submit/b","feedback":"https://forms.example.net/submit/f"}}`)
-	}))
-	defer receiver.Close()
+func TestPublishFormsRejectsInvalidInputs(t *testing.T) {
 	cases := []struct {
 		name, html, manifest, email, want string
 	}{
@@ -261,7 +249,7 @@ func TestPublishFormsRejectsInvalidInputsBeforeReceiver(t *testing.T) {
 		{"field type mismatch", strings.Replace(formsHTML, `type="tel"`, `type="text"`, 1), formsManifest, formsEmail, "invalid_site_forms"},
 		{"required mismatch", strings.Replace(formsHTML, ` name="phone" type="tel" required`, ` name="phone" type="tel"`, 1), formsManifest, formsEmail, "invalid_site_forms"},
 		{"missing asset", formsHTML, formsManifest, formsEmail, "invalid_site_forms"},
-		{"not configured", formsHTML, formsManifest, formsEmail, "forms_receiver_not_configured"},
+		{"not configured", formsHTML, formsManifest, formsEmail, "forms_mail_not_configured"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -269,17 +257,9 @@ func TestPublishFormsRejectsInvalidInputsBeforeReceiver(t *testing.T) {
 			if tc.name == "missing asset" {
 				archive = formsArchiveWithoutCSS(t, tc.html, tc.manifest)
 			}
-			endpoint, token := receiver.URL, "receiver-secret"
-			if tc.name == "not configured" {
-				endpoint, token = "", ""
-			}
-			s, identity, site, grant, _ := formsFixture(t, archive, endpoint, token)
-			s.formsReceiverTransport = receiver.Client().Transport
+			s, identity, site, grant, _ := formsFixture(t, archive)
 			_, err := s.Publish(context.Background(), identity, site.ID, grant.UploadID, 0, "forms-invalid", tc.email)
 			formsErrorCode(t, err, tc.want)
-			if count := calls.Load(); count != 0 {
-				t.Fatalf("receiver called for rejected publication (%d calls)", count)
-			}
 		})
 	}
 }
@@ -288,127 +268,42 @@ func formsArchiveWithoutCSS(t *testing.T, html, manifest string) []byte {
 	return formsZIP(t, map[string]string{"index.html": html, "forms.json": manifest, "site-forms.js": "window.siteForms = true;"})
 }
 
-func TestPublishFormsReceiverFailuresPreservePreviousSite(t *testing.T) {
-	var mode atomic.Value
-	var calls atomic.Int32
-	mode.Store("ok")
-	entered, release := make(chan struct{}), make(chan struct{})
-	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		switch mode.Load() {
-		case "redirect":
-			http.Redirect(w, r, "/must-not-follow", http.StatusFound)
-		case "unavailable":
-			w.WriteHeader(http.StatusServiceUnavailable)
-		case "partial":
-			io.WriteString(w, `{"actions":{"booking":"https://forms.example.net/submit/b"}}`)
-		case "invalid URL":
-			io.WriteString(w, `{"actions":{"booking":"https://forms.example.net/forms-owner%40example.com","feedback":"https://forms.example.net/submit/f"}}`)
-		case "duplicate ID":
-			io.WriteString(w, `{"actions":{"booking":"https://forms.example.net/submit/b","booking":"https://forms.example.net/submit/c","feedback":"https://forms.example.net/submit/f"}}`)
-		case "slow":
-			close(entered)
-			<-release
-			io.WriteString(w, receiverActions)
-		default:
-			io.WriteString(w, receiverActions)
-		}
-	}))
-	defer receiver.Close()
-	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	}()
+func TestPublishFormsSwitchRollbackKeepsPreviousActions(t *testing.T) {
 	archive := formsArchive(t, formsHTML, formsManifest)
-	s, identity, site, grant, _ := formsFixture(t, archive, receiver.URL, "receiver-secret")
-	s.formsReceiverTransport = receiver.Client().Transport
-	published, err := s.Publish(context.Background(), identity, site.ID, grant.UploadID, 0, "initial-forms", formsEmail)
+	s, identity, site, grant, db := formsFixture(t, archive)
+	password := formsPassword
+	saveTestFormsMail(t, s, "127.0.0.1", 1, true, &password, defaultFormsMailSubject, defaultFormsMailBody)
+	published, err := s.Publish(t.Context(), identity, site.ID, grant.UploadID, 0, "initial", formsEmail)
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldBody, err := osReadSiteFile(t, s, published, "index.html")
+	html, err := osReadSiteFile(t, s, published, "index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
-	update, err := s.CreateUpload(context.Background(), identity, site.ID, "zip", published.Generation)
+	actions := formActions(t, html, site.URL, 2)
+	update, err := s.CreateUpload(t.Context(), identity, site.ID, "zip", published.Generation)
 	if err != nil {
 		t.Fatal(err)
 	}
-	updatedHTML := strings.Replace(formsHTML, "Note", "Updated booking", 1)
-	putFormsUpload(t, s, update, formsArchive(t, updatedHTML, formsManifest))
-	staging := filepath.Join(s.dataDir, "sites", "staging", update.UploadID, "index.html")
-	for _, failureMode := range []string{"redirect", "unavailable", "partial", "invalid URL", "duplicate ID"} {
-		t.Run(failureMode, func(t *testing.T) {
-			mode.Store(failureMode)
-			before := calls.Load()
-			_, err := s.Publish(context.Background(), identity, site.ID, update.UploadID, published.Generation, "update", formsEmail)
-			formsErrorCode(t, err, "forms_receiver_failed")
-			if count := calls.Load(); count-before != 1 {
-				t.Fatalf("receiver calls: %d, want one", count-before)
-			}
-			current, err := s.Get(context.Background(), identity.OwnerID, site.ID)
-			if err != nil || current.Generation != published.Generation || current.SizeBytes != published.SizeBytes {
-				t.Fatalf("failed update changed site: %+v %v", current, err)
-			}
-			body, err := osReadSiteFile(t, s, published, "index.html")
-			if err != nil || body != oldBody {
-				t.Fatalf("failed update changed active HTML: %q %v", body, err)
-			}
-			raw, err := os.ReadFile(staging)
-			if err != nil || string(raw) != updatedHTML {
-				t.Fatalf("failed update changed staged HTML: %q %v", raw, err)
-			}
-		})
-	}
-	mode.Store("slow")
-	done := make(chan error, 1)
-	go func() {
-		_, err := s.Publish(context.Background(), identity, site.ID, update.UploadID, published.Generation, "update", formsEmail)
-		done <- err
-	}()
-	select {
-	case <-entered:
-	case err := <-done:
-		t.Fatalf("retry stopped before registration: %v", err)
-	case <-time.After(3 * time.Second):
-		t.Fatal("retry did not reach receiver")
-	}
-	get := make(chan string, 1)
-	go func() {
-		r := httptest.NewRequest(http.MethodGet, published.URL+"/index.html", nil)
-		w := httptest.NewRecorder()
-		s.SiteHandler().ServeHTTP(w, r)
-		get <- w.Body.String()
-	}()
-	select {
-	case body := <-get:
-		if body != oldBody {
-			t.Fatalf("GET during registration: %q", body)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("GET waited for receiver")
-	}
-	close(release)
-	if err := <-done; err != nil {
+	putFormsUpload(t, s, update, archive)
+	if _, err = db.Exec(`CREATE TRIGGER reject_action BEFORE INSERT ON site_form_actions BEGIN SELECT RAISE(ABORT, 'denied'); END`); err != nil {
 		t.Fatal(err)
 	}
-	current, err := s.Get(context.Background(), identity.OwnerID, site.ID)
-	if err != nil || current.Generation != published.Generation+1 {
-		t.Fatalf("retry did not publish: %+v %v", current, err)
+	_, err = s.Publish(t.Context(), identity, site.ID, update.UploadID, published.Generation, "fails", formsEmail)
+	formsErrorCode(t, err, "service_unavailable")
+	old, err := osReadSiteFile(t, s, published, "index.html")
+	if err != nil || old != html {
+		t.Fatalf("failed switch altered previous snapshot: %v", err)
 	}
-	body, err := osReadSiteFile(t, s, current, "index.html")
-	if err != nil || !strings.Contains(body, "Updated booking") {
-		t.Fatalf("GET after retry: %q %v", body, err)
-	}
+	// An invalid body reaches the old binding without attempting SMTP.
+	postForm(t, s, actions[0], "", urlEncoded, "unregistered=value", http.StatusBadRequest)
 }
 
 func TestPublishFormsLegacyZIPWithoutIntegration(t *testing.T) {
 	const body = `<!doctype html><!-- <form data-site-form=not-a-form> --><script>const form = '<form data-site-form=also-not-a-form>'</script><form action="/keep"><input name="q" data-site-form=ignored></form>`
 	archive := formsZIP(t, map[string]string{"index.html": body, "forms.json": `{"forms":"legacy"}`})
-	s, identity, site, grant, _ := formsFixture(t, archive, "", "")
+	s, identity, site, grant, _ := formsFixture(t, archive)
 	published, err := s.Publish(context.Background(), identity, site.ID, grant.UploadID, 0, "legacy", "")
 	if err != nil {
 		t.Fatal(err)
@@ -427,22 +322,24 @@ func TestPublishFormsAcrossPagesAndExplicitOwners(t *testing.T) {
 	archive := formsZIP(t, map[string]string{
 		"index.html": top, "more/form.HTM": second, "forms.json": formsManifest, "site-forms.js": "js", "site-forms.css": "css",
 	})
-	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, receiverActions)
-	}))
-	defer receiver.Close()
-	s, identity, site, grant, _ := formsFixture(t, archive, receiver.URL, "receiver-secret")
-	s.formsReceiverTransport = receiver.Client().Transport
+	s, identity, site, grant, _ := formsFixture(t, archive)
+	password := formsPassword
+	saveTestFormsMail(t, s, "127.0.0.1", 1, true, &password, defaultFormsMailSubject, defaultFormsMailBody)
 	published, err := s.Publish(context.Background(), identity, site.ID, grant.UploadID, 0, "multiple-pages", formsEmail)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := osReadSiteFile(t, s, published, "index.html")
-	if err != nil || !strings.Contains(got, `action="/untouched"`) || !strings.Contains(got, "/submit/f_901") {
+	if err != nil || !strings.Contains(got, `action="/untouched"`) {
 		t.Fatalf("index: %q %v", got, err)
 	}
+	indexActions := formActions(t, got, site.URL, 1)
 	got, err = osReadSiteFile(t, s, published, "more/form.HTM")
-	if err != nil || !strings.Contains(got, "/submit/f_901") || !strings.Contains(got, "/submit/f_902") {
+	if err != nil {
 		t.Fatalf("secondary HTML: %q %v", got, err)
+	}
+	moreActions := formActions(t, got, site.URL, 2)
+	if moreActions[0] != indexActions[0] || moreActions[0] == moreActions[1] {
+		t.Fatalf("repeated and distinct form actions on second page: %v", moreActions)
 	}
 }

@@ -9,14 +9,12 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"static-host/internal/domainname"
 )
 
 type Config struct {
 	Listen, DataDir, BaseDomain, PanelOrigin, MCPOrigin, UploadOrigin, SiteSuffix, AdminPassword string
-	FormsReceiverURL, FormsReceiverToken                                                         string
 	DomainIngressIPs                                                                             []netip.Addr
 	DomainReservedHosts                                                                          []string
 }
@@ -50,17 +48,6 @@ func Parse(args []string, env func(string) (string, bool)) (Config, error) {
 	if len(c.AdminPassword) < 12 || len(c.AdminPassword) > 72 {
 		return c, errors.New("STATIC_HOST_ADMIN_PASSWORD must be 12–72 bytes")
 	}
-	c.FormsReceiverURL, _ = env("STATIC_HOST_FORMS_RECEIVER_URL")
-	c.FormsReceiverToken, _ = env("STATIC_HOST_FORMS_RECEIVER_TOKEN")
-	if (c.FormsReceiverURL == "") != (c.FormsReceiverToken == "") {
-		return c, errors.New("STATIC_HOST_FORMS_RECEIVER_URL and STATIC_HOST_FORMS_RECEIVER_TOKEN must be configured together")
-	}
-	if c.FormsReceiverURL != "" {
-		if err := validateFormsReceiver(c.FormsReceiverURL, c.FormsReceiverToken); err != nil {
-			return c, err
-		}
-	}
-
 	host, port, err := net.SplitHostPort(c.Listen)
 	if err != nil {
 		return c, fmt.Errorf("invalid listen: %w", err)
@@ -181,45 +168,6 @@ func parseDomainSettings(c *Config, ingressList, reservedList string, localMode 
 				}
 			}
 			c.DomainReservedHosts = append(c.DomainReservedHosts, hostname)
-		}
-	}
-	return nil
-}
-
-func validateFormsReceiver(rawURL, token string) error {
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Scheme != "https" || u.Opaque != "" ||
-		u.User != nil || strings.Contains(rawURL, "#") || u.Hostname() == "" {
-		return errors.New("invalid STATIC_HOST_FORMS_RECEIVER_URL")
-	}
-	host := u.Hostname()
-	if ip, err := netip.ParseAddr(host); err == nil {
-		if ip.Zone() != "" || ip.Is6() != strings.HasPrefix(u.Host, "[") {
-			return errors.New("invalid STATIC_HOST_FORMS_RECEIVER_URL")
-		}
-	} else {
-		dns := host
-		if !strings.Contains(strings.TrimSuffix(dns, "."), ".") {
-			dns = strings.TrimSuffix(dns, ".") + ".invalid"
-		}
-		if _, err := domainname.Normalize(dns); err != nil || strings.ContainsAny(u.Host, "[]") {
-			return errors.New("invalid STATIC_HOST_FORMS_RECEIVER_URL")
-		}
-	}
-	if port := u.Port(); port != "" {
-		n, err := strconv.Atoi(port)
-		if err != nil || n < 1 || n > 65535 {
-			return errors.New("invalid STATIC_HOST_FORMS_RECEIVER_URL")
-		}
-	} else if strings.HasSuffix(u.Host, ":") {
-		return errors.New("invalid STATIC_HOST_FORMS_RECEIVER_URL")
-	}
-	if token == "" {
-		return errors.New("invalid STATIC_HOST_FORMS_RECEIVER_TOKEN")
-	}
-	for _, r := range token {
-		if unicode.IsSpace(r) || unicode.IsControl(r) {
-			return errors.New("invalid STATIC_HOST_FORMS_RECEIVER_TOKEN")
 		}
 	}
 	return nil
