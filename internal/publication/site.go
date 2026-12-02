@@ -102,6 +102,12 @@ func (s *Service) SiteHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		// The root manifest is publication metadata, not a public site asset.
+		if name == "forms.json" {
+			w.Header().Set("Cache-Control", "no-store")
+			http.NotFound(w, r)
+			return
+		}
 
 		var id string
 		isSystemHost := false

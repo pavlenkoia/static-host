@@ -67,6 +67,8 @@ func validSiteForm(form siteForm) bool {
 type formsManifestV1 struct {
 	Version int        `json:"version"`
 	Forms   []siteForm `json:"forms"`
+	// Accepted for compatibility; only the sites_publish argument controls delivery.
+	FormsRecipientEmail string `json:"formsRecipientEmail"`
 }
 
 type formTag struct {

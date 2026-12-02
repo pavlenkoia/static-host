@@ -163,16 +163,14 @@ func TestPublishFormsRewritesOnlyMarkedForms(t *testing.T) {
 	if got != wantHTML {
 		t.Fatalf("unexpected published HTML: %s", got)
 	}
-	totalBytes := len(got)
-	for _, unchanged := range []string{"forms.json", "site-forms.js", "site-forms.css"} {
+	totalBytes := len(got) + len(formsManifest)
+	for _, unchanged := range []string{"site-forms.js", "site-forms.css"} {
 		content, err := osReadSiteFile(t, s, published, unchanged)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var want string
 		switch unchanged {
-		case "forms.json":
-			want = formsManifest
 		case "site-forms.js":
 			want = "window.siteForms = true;"
 		case "site-forms.css":
@@ -215,6 +213,60 @@ func TestPublishFormsRewritesOnlyMarkedForms(t *testing.T) {
 	formsErrorCode(t, err, "idempotency_conflict")
 }
 
+func TestRepublishFormsIgnoresManifestRecipient(t *testing.T) {
+	ctx := t.Context()
+	s, identity, site, grant, db := formsFixture(t, formsArchive(t, formsHTML, formsManifest))
+	password := formsPassword
+	saveTestFormsMail(t, s, "127.0.0.1", 1, true, &password, defaultFormsMailSubject, defaultFormsMailBody)
+	published, err := s.Publish(ctx, identity, site.ID, grant.UploadID, 0, "initial", formsEmail)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	update, err := s.CreateUpload(ctx, identity, site.ID, "zip", published.Generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := strings.Replace(formsManifest, `"version":1`, `"version":1,"formsRecipientEmail":"archive-only@example.com"`, 1)
+	putFormsUpload(t, s, update, formsArchive(t, formsHTML, manifest))
+	_, err = s.Publish(ctx, identity, site.ID, update.UploadID, published.Generation, "missing-recipient", "")
+	formsErrorCode(t, err, "forms_recipient_required")
+	replacement, err := s.Publish(ctx, identity, site.ID, update.UploadID, published.Generation, "replacement", formsEmail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replacement.Generation != published.Generation+1 {
+		t.Fatalf("replacement generation = %d, want %d", replacement.Generation, published.Generation+1)
+	}
+	var bindings int
+	err = db.QueryRow(`SELECT count(*) FROM site_form_actions WHERE site_id=? AND content_dir=? AND recipient_email=?`, site.ID, update.UploadID, formsEmail).Scan(&bindings)
+	if err != nil || bindings != 2 {
+		t.Fatalf("stored %d replacement bindings to the publish recipient, want 2: %v", bindings, err)
+	}
+	addServingDomain(t, db, "forms-domain", site.ID, "forms.example.org", "active", "forms-probe-token")
+	for _, origin := range []string{site.URL, "http://forms.example.org"} {
+		r := httptest.NewRequest(http.MethodGet, origin+"/index.html", nil)
+		w := httptest.NewRecorder()
+		s.SiteHandler().ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("site unavailable at %s: %d", origin, w.Code)
+		}
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			for _, path := range []string{"/forms.json", "/%66orms.json", "/forms%2ejson", "/forms.json?download=1", "/forms.json/", "//forms.json", "/./forms.json", "/x/../forms.json"} {
+				t.Run(origin+"/"+method+path, func(t *testing.T) {
+					r := httptest.NewRequest(method, origin+path, nil)
+					r.Header.Set("Range", "bytes=0-20")
+					w := httptest.NewRecorder()
+					s.SiteHandler().ServeHTTP(w, r)
+					if w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "archive-only@example.com") {
+						t.Fatalf("manifest response = %d %q", w.Code, w.Body.String())
+					}
+				})
+			}
+		}
+	}
+}
+
 // osReadSiteFile uses the public handler so the assertion covers the published snapshot.
 func osReadSiteFile(t *testing.T, s *Service, site Site, path string) (string, error) {
 	t.Helper()
@@ -247,6 +299,7 @@ func TestPublishFormsRejectsInvalidInputs(t *testing.T) {
 		{"non-string field label", formsHTML, strings.Replace(formsManifest, `"type":"tel"`, `"type":"tel","label":true`, 1), formsEmail, "invalid_site_forms"},
 		{"multiline field label", formsHTML, strings.Replace(formsManifest, `"type":"tel"`, `"type":"tel","label":"Телефон\nдля связи"`, 1), formsEmail, "invalid_site_forms"},
 		{"unknown field key", formsHTML, strings.Replace(formsManifest, `"type":"tel"`, `"type":"tel","extra":true`, 1), formsEmail, "invalid_site_forms"},
+		{"unknown manifest key", formsHTML, strings.Replace(formsManifest, `"version":1`, `"version":1,"extra":true`, 1), formsEmail, "invalid_site_forms"},
 		{"invalid manifest version", formsHTML, strings.Replace(formsManifest, `"version":1`, `"version":2`, 1), formsEmail, "invalid_site_forms"},
 		{"field type mismatch", strings.Replace(formsHTML, `type="tel"`, `type="text"`, 1), formsManifest, formsEmail, "invalid_site_forms"},
 		{"required mismatch", strings.Replace(formsHTML, ` name="phone" type="tel" required`, ` name="phone" type="tel"`, 1), formsManifest, formsEmail, "invalid_site_forms"},

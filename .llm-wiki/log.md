@@ -1,5 +1,9 @@
 # Log
 
+- 2026-12-02T08:13:45Z — update: notes/product-and-publication.md
+
+- 2026-12-02T08:04:02Z — update: notes/product-and-publication.md
+
 - 2026-12-02T06:14:15Z — update: notes/product-and-publication.md
 
 - 2026-12-01T20:15:34Z — update: notes/product-and-publication.md
