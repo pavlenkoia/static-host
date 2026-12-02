@@ -120,11 +120,15 @@ func writeFormMail(w io.Writer, settings formsMailRecord, recipient, siteURL str
 
 	var fields strings.Builder
 	for _, field := range form.Fields {
+		label := strings.TrimSpace(field.Label)
+		if label == "" {
+			label = field.Name
+		}
 		for _, value := range values[field.Name] {
 			if fields.Len() != 0 {
 				fields.WriteByte('\n')
 			}
-			fields.WriteString(field.Name)
+			fields.WriteString(label)
 			fields.WriteString(": ")
 			fields.WriteString(value)
 		}

@@ -244,6 +244,8 @@ func TestPublishFormsRejectsInvalidInputs(t *testing.T) {
 		{"wrong enctype", strings.Replace(formsHTML, `method="post"`, `method="post" enctype="multipart/form-data"`, 1), formsManifest, formsEmail, "invalid_site_forms"},
 		{"file input", strings.Replace(formsHTML, `type="tel"`, `type="file"`, 1), strings.Replace(formsManifest, `"tel"`, `"file"`, 1), formsEmail, "invalid_site_forms"},
 		{"missing required flag", formsHTML, strings.Replace(formsManifest, `,"required":true`, "", 1), formsEmail, "invalid_site_forms"},
+		{"non-string field label", formsHTML, strings.Replace(formsManifest, `"type":"tel"`, `"type":"tel","label":true`, 1), formsEmail, "invalid_site_forms"},
+		{"multiline field label", formsHTML, strings.Replace(formsManifest, `"type":"tel"`, `"type":"tel","label":"Телефон\nдля связи"`, 1), formsEmail, "invalid_site_forms"},
 		{"unknown field key", formsHTML, strings.Replace(formsManifest, `"type":"tel"`, `"type":"tel","extra":true`, 1), formsEmail, "invalid_site_forms"},
 		{"invalid manifest version", formsHTML, strings.Replace(formsManifest, `"version":1`, `"version":2`, 1), formsEmail, "invalid_site_forms"},
 		{"field type mismatch", strings.Replace(formsHTML, `type="tel"`, `type="text"`, 1), formsManifest, formsEmail, "invalid_site_forms"},

@@ -33,6 +33,7 @@ var (
 
 type siteFormField struct {
 	Name     string `json:"name"`
+	Label    string `json:"label,omitempty"`
 	Type     string `json:"type"`
 	Required *bool  `json:"required"`
 }
@@ -50,6 +51,9 @@ func validSiteForm(form siteForm) bool {
 	names := make(map[string]struct{}, len(form.Fields))
 	for _, field := range form.Fields {
 		if strings.TrimSpace(field.Name) == "" || strings.TrimSpace(field.Type) == "" || field.Required == nil {
+			return false
+		}
+		if strings.ContainsAny(field.Label, "\r\n\u0085\u2028\u2029") {
 			return false
 		}
 		if _, exists := names[field.Name]; exists {

@@ -238,7 +238,8 @@ func TestFormsSMTPCheckWithDisabledSending(t *testing.T) {
 }
 
 func TestFormsSMTPDeliveryAndActiveBindings(t *testing.T) {
-	archive := formsArchive(t, formsHTML, formsManifest)
+	manifest := strings.Replace(formsManifest, `"name":"phone"`, `"name":"phone","label":" Телефон "`, 1)
+	archive := formsArchive(t, formsHTML, manifest)
 	s, identity, site, grant, db := formsFixture(t, archive)
 	clock := time.Now()
 	s.mu.Lock()
@@ -280,7 +281,7 @@ func TestFormsSMTPDeliveryAndActiveBindings(t *testing.T) {
 	if w.Body.String() != "Заявка отправлена" || w.Header().Get("Access-Control-Allow-Origin") != alias || w.Header().Get("Vary") != "Origin" || w.Header().Get("Access-Control-Allow-Credentials") != "" {
 		t.Fatalf("submission response: %q %v", w.Body.String(), w.Header())
 	}
-	assertFormMail(t, messages, errs, "Новая заявка — Booking", "Сайт: "+site.URL+"\nФорма: Booking\n\nphone: +7\nphone: 8")
+	assertFormMail(t, messages, errs, "Новая заявка — Booking", "Сайт: "+site.URL+"\nФорма: Booking\n\nТелефон: +7\nТелефон: 8")
 
 	long := strings.Repeat("Проверка ", 16)
 	saveTestFormsMail(t, s, host, port, true, nil, long+"{{form_title}}", "{{form_title}}\r\n{{fields}}\r\nИсточник: {{site_url}}")
@@ -329,7 +330,7 @@ func TestFormsSMTPDeliveryAndActiveBindings(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "Попробуйте ещё раз") {
 		t.Fatalf("SMTP 451: %d %q", w.Code, w.Body.String())
 	}
-	assertFormMail(t, messages, errs, long+"Booking", "Booking\nphone: +7\nphone: 8\nИсточник: "+site.URL)
+	assertFormMail(t, messages, errs, long+"Booking", "Booking\nТелефон: +7\nТелефон: 8\nИсточник: "+site.URL)
 
 	newHTML, err := osReadSiteFile(t, s, newSite, "index.html")
 	if err != nil {
